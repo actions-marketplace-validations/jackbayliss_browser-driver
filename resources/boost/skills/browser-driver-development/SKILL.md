@@ -1,6 +1,6 @@
 ---
 name: browser-driver-development
-description: Writes, runs, and debugs Laravel Dusk and Pest browser tests that run on Browser Driver. Use when installing jackbayliss/browser-driver, when working on tests in tests/Browser, when a browser test fails or is flaky, or when setting browser tests up in GitHub Actions.
+description: Writes, runs, and debugs Laravel Dusk and Pest browser tests that run on Browser Driver. Use when installing jackbayliss/browser-driver, when working on tests in tests/Browser, when a browser test fails or is flaky, or when setting browser tests up in Docker, Laravel Sail, or GitHub Actions.
 license: MIT
 metadata:
   author: jackbayliss
@@ -42,7 +42,7 @@ php artisan serve &
 php artisan dusk --filter="signs in"
 ```
 
-`BROWSER_DRIVER_HEADED=1` shows the browser to a person who's watching.
+`BROWSER_DRIVER_HEADED=1` shows the browser to a person who's watching, and slows it down so that they can follow. Leave it off otherwise.
 
 ## When a Test Fails
 
@@ -63,8 +63,53 @@ Those need ChromeDriver or Playwright installed, so ask before adding either.
 | Error | Fix |
 | --- | --- |
 | `Could not start Chrome` | Install Chrome or Chromium, or set `BROWSER_DRIVER_CHROME` to its path |
+| `Chrome has no screen` | Turn `BROWSER_DRIVER_HEADED` off, or add the `screen` service under Docker |
+| `the page crashed` | The container ran out of memory. Give it more, or run fewer tests at once |
 | `Could not download` | The first run needs GitHub. Download the file it names, and set `BROWSER_DRIVER_BINARY` to its path |
 | `this client needs driverd/…` | Run `vendor/bin/browser-driver install --force` |
+
+## Docker and Sail
+
+Run the tests in the app's own container. It only needs Chrome, so don't add a Selenium or Playwright container. On Debian and Ubuntu images, for Intel and ARM:
+
+```dockerfile
+RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" \
+    && apt-get update \
+    && apt-get install -y /tmp/chrome.deb
+```
+
+- **Ubuntu:** don't use `apt-get install chromium`. It installs a stub that can't run in a container.
+- **Alpine:** use `RUN apk add --no-cache chromium`.
+- **Sail:** run `php artisan sail:publish`, add those lines above `EXPOSE` in the Dockerfile that `compose.yaml` builds, and run `sail build`.
+
+```bash
+docker compose exec app vendor/bin/pest tests/Browser
+```
+
+When a person wants to watch, add a screen to `compose.yaml`, and set `DISPLAY` on the service that runs the tests (`laravel.test` in Sail):
+
+```yaml
+services:
+  app:
+    environment:
+      DISPLAY: 'screen:0'
+
+  screen:
+    build:
+      dockerfile_inline: |
+        FROM debian:trixie-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends tigervnc-standalone-server novnc websockify
+        RUN echo '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&reconnect=1&resize=scale">' > /usr/share/novnc/index.html
+        CMD websockify --daemon --web /usr/share/novnc 6080 localhost:5900 && exec Xvnc :0 -geometry 1920x1080 -SecurityTypes None -AlwaysShared -ac -listen tcp
+    ports:
+      - '127.0.0.1:6080:6080'
+```
+
+Then run `docker compose up -d`, ask them to open http://localhost:6080, and run the test:
+
+```bash
+docker compose exec -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest --filter="signs in"
+```
 
 ## GitHub Actions
 

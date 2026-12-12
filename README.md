@@ -32,6 +32,7 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 - [Getting started with Dusk](#getting-started-with-dusk)
 - [Using it from PHP](#using-it-from-php)
 - [GitHub Actions](#github-actions)
+- [Docker](#docker)
 - [Working with AI agents](#working-with-ai-agents)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
@@ -206,19 +207,67 @@ jobs:
 | `chrome` | the runner's Chrome | A Chrome to install and test with: `stable`, `beta`, `dev`, `canary` or a version number. |
 | `cache` | `true` | Keep the downloaded driver in the Actions cache. |
 
-### Other CI services and Docker
+### Other CI services
 
-Install Chrome or Chromium in the image that runs your tests. For example, on Debian or Ubuntu:
+They only need Chrome or Chromium in the image that runs your tests. [Docker](#docker) shows how to add it.
 
-```bash
-apt-get install -y chromium
+## Docker
+
+Add Chrome to the image that runs your tests. This works on Debian and Ubuntu, for Intel and ARM, so it's right for the official PHP images and for Laravel Sail:
+
+```dockerfile
+RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" \
+    && apt-get update \
+    && apt-get install -y /tmp/chrome.deb
 ```
 
-Containers that run as root are handled for you. To bake the driver into an image, run `vendor/bin/browser-driver install` after `composer install`. It downloads the driver and prints where it's kept.
+On Alpine, it's `RUN apk add --no-cache chromium`.
+
+Your tests then run as they do anywhere else. There's no Selenium container to add, and root works too:
+
+```bash
+docker compose exec app vendor/bin/pest tests/Browser
+```
+
+With Sail, run `php artisan sail:publish` to get a Dockerfile of your own. Add Chrome above its `EXPOSE` line, and run `sail build`.
+
+The driver is downloaded the first time it's needed. To have it in the image, run `vendor/bin/browser-driver install` after `composer install`, as the user that runs the tests.
+
+### Watching tests in Docker
+
+A container has no screen, so give it one that you can see over VNC. Add this to your `compose.yaml`, and set `DISPLAY` on the service that runs your tests (`laravel.test` in Sail):
+
+```yaml
+services:
+  app:
+    # ...
+    environment:
+      DISPLAY: 'screen:0'
+
+  screen:
+    build:
+      dockerfile_inline: |
+        FROM debian:trixie-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends tigervnc-standalone-server novnc websockify
+        RUN echo '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&reconnect=1&resize=scale">' > /usr/share/novnc/index.html
+        CMD websockify --daemon --web /usr/share/novnc 6080 localhost:5900 && exec Xvnc :0 -geometry 1920x1080 -SecurityTypes None -AlwaysShared -ac -listen tcp
+    ports:
+      - '127.0.0.1:6080:6080'
+```
+
+Run `docker compose up -d`, open [localhost:6080](http://localhost:6080), and run a test with its browser showing:
+
+```bash
+docker compose exec -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest --filter="signs in"
+```
+
+The browser appears in the page you opened, slowed down enough to follow. Leave the page open, and the next run shows there too. Tests without `BROWSER_DRIVER_HEADED` don't use the screen.
+
+The screen has no password, so it's only published to your own machine. To use a VNC app instead, publish port `5900` the same way.
 
 ## Working with AI agents
 
-The package comes with a skill for [Laravel Boost](https://github.com/laravel/boost), from the version after 0.2.2. It tells your agent how to run browser tests, what to look at when one fails, and how to set them up in GitHub Actions. Install it with:
+The package comes with a skill for [Laravel Boost](https://github.com/laravel/boost), from version 0.2.3. It tells your agent how to run browser tests, what to look at when one fails, and how to set them up in Docker and GitHub Actions. Install it with:
 
 ```bash
 php artisan boost:install
@@ -232,7 +281,7 @@ Everything is optional. Each setting is an environment variable, so `.env`, `php
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `BROWSER_DRIVER_HEADED` | `false` | Show the browser window while tests run. |
+| `BROWSER_DRIVER_HEADED` | `false` | Show the browser window while tests run, slowed down enough to follow. [In Docker too](#watching-tests-in-docker). |
 | `BROWSER_DRIVER_CHROME` | found for you | The Chrome or Chromium to run. `CHROME_PATH` works too. |
 | `BROWSER_DRIVER_CHROME_ARGS` | | Extra Chrome flags, separated by spaces. |
 | `BROWSER_DRIVER_WINDOW` | `1920,1080` | The window size. |
@@ -251,6 +300,10 @@ BROWSER_DRIVER_HEADED=1 vendor/bin/pest --filter="signs in"
 ## Troubleshooting
 
 **"Could not start Chrome".** No Chrome was found. Install Google Chrome or Chromium, or set `BROWSER_DRIVER_CHROME` to the browser's full path.
+
+**"Chrome has no screen to show its window on".** `BROWSER_DRIVER_HEADED` is on, but there's no display. In Docker, [add a screen](#watching-tests-in-docker). Anywhere else without one, such as CI, leave it off.
+
+**"The page crashed".** Chrome usually ran out of memory. Give Docker more, or run fewer tests at once.
 
 **"Could not download …".** The driver is downloaded from GitHub the first time it runs. Behind a firewall, download `driverd-<platform>` from the [releases page](https://github.com/jackbayliss/browser-driver/releases) yourself and set `BROWSER_DRIVER_BINARY` to it. You can also host the releases on a mirror and set `BROWSER_DRIVER_DOWNLOAD_URL`.
 
@@ -317,6 +370,7 @@ crates/driverd  the daemon the PHP client talks to (newline-delimited JSON over 
 runtime/        JavaScript injected into every page: waits, actionability, Playwright's selector engines
 src/            the PHP package: the client, and the Dusk and Pest adapters
 tests/          its tests, plus the Dusk suite run in a fresh Laravel app (tests/Laravel)
+                and in Docker (tests/Docker)
 resources/boost what agents are told about writing browser tests with it
 action.yml      the GitHub Action
 ```

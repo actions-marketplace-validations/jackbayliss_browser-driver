@@ -141,6 +141,8 @@ pub struct Page {
     history_start: AtomicI64,
     /// The JavaScript dialog (alert, confirm, prompt) open on the page, as Chrome announced it.
     dialog: watch::Receiver<Option<Value>>,
+    /// Whether Chrome lost the page's process, which nothing sent to it survives.
+    crashed: watch::Receiver<bool>,
     listener: JoinHandle<()>,
     timeout_ms: u64,
     /// How long a document has to load, when that's not the same as everything else.
@@ -162,6 +164,7 @@ impl Page {
 
         let (state, load) = watch::channel(LoadState::default());
         let (dialog_state, dialog) = watch::channel(None);
+        let (crash_state, crashed) = watch::channel(false);
         let (url, origins) = (Arc::default(), Arc::default());
         let (frame_contexts, contexts) = watch::channel(HashMap::new());
         let listener = tokio::spawn(track_loads(
@@ -170,6 +173,7 @@ impl Page {
             target_id.clone(),
             state,
             dialog_state,
+            crash_state,
             Arc::clone(&url),
             Arc::clone(&origins),
             frame_contexts,
@@ -177,6 +181,7 @@ impl Page {
 
         let session = Some(&*session_id);
         tokio::try_join!(
+            connection.call(session, "Inspector.enable", json!({})),
             connection.call(session, "Page.enable", json!({})),
             connection.call(session, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": &*RUNTIME })),
             connection.call(session, "Runtime.evaluate", json!({ "expression": &*RUNTIME })),
@@ -197,6 +202,7 @@ impl Page {
             frozen: AtomicBool::new(false),
             history_start: AtomicI64::new(1),
             dialog,
+            crashed,
             listener,
             timeout_ms: 5_000,
             load_timeout: None,
@@ -684,6 +690,30 @@ impl Page {
         }
     }
 
+    /// Runs the future unless the page crashes, now or before. Chrome never replies to a command
+    /// sent to a crashed page, so without this it would be waited for forever.
+    pub async fn unless_crashed<T>(&self, future: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut crashed = self.crashed.clone();
+
+        tokio::select! {
+            biased;
+            Ok(_) = crashed.wait_for(|crashed| *crashed) => bail!(
+                "the page crashed at {}. Chrome usually does this when the machine or container runs out of memory, so give it more, or run fewer tests at once",
+                self.url.lock().unwrap()
+            ),
+            result = future => result,
+        }
+    }
+
+    pub(crate) fn has_crashed(&self) -> bool {
+        *self.crashed.borrow()
+    }
+
+    /// Puts the page's window in front of the others, for whoever is watching.
+    pub(crate) async fn bring_to_front(&self) -> Result<()> {
+        self.unless_crashed(self.call("Page.bringToFront", json!({}))).await.map(drop)
+    }
+
     /// Sends any CDP command to the page's session, for features the driver has no command for yet.
     /// If the command opens a dialog (setting files can fire a change handler that alerts), Chrome
     /// holds its reply until the dialog closes, so it returns null and leaves the dialog to handle.
@@ -966,6 +996,7 @@ async fn track_loads(
     main_frame_id: String,
     state: watch::Sender<LoadState>,
     dialog: watch::Sender<Option<Value>>,
+    crashed: watch::Sender<bool>,
     url: Arc<Mutex<String>>,
     origins: Arc<Mutex<HashSet<String>>>,
     contexts: watch::Sender<HashMap<String, i64>>,
@@ -1031,6 +1062,9 @@ async fn track_loads(
             }
             "Page.javascriptDialogClosed" => {
                 dialog.send_replace(None);
+            }
+            "Inspector.targetCrashed" => {
+                crashed.send_replace(true);
             }
             "Page.loadEventFired" => state.send_modify(|state| {
                 state.loads += 1;

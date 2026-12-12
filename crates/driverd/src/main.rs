@@ -159,6 +159,22 @@ async fn handle(browser: &Browser, pages: &mut HashMap<String, Page>, next_page:
 
     let page = &*page;
 
+    // Only for whoever is watching: nothing in a test needs it.
+    if browser.is_headed() && WATCHED.contains(&cmd) {
+        tokio::time::sleep(WATCHING_PAUSE).await;
+    }
+
+    page.unless_crashed(act(page, cmd, &request)).await
+}
+
+/// The commands that a person watching sees happen, and how long they get to follow each one.
+const WATCHED: &[&str] = &["goto", "back", "forward", "click", "drag", "fill", "keys", "batch"];
+const WATCHING_PAUSE: Duration = Duration::from_millis(300);
+
+/// Runs a command on the page it's for.
+async fn act(page: &Page, cmd: &str, request: &Map<String, Value>) -> Result<Value> {
+    let string = |key: &str| request.get(key).and_then(Value::as_str).with_context(|| format!("{cmd} needs \"{key}\""));
+
     // Commands that act on elements run in the main frame, or in the child frame named by id.
     let frame = request.get("frame").and_then(Value::as_str);
 

@@ -130,6 +130,7 @@ pub struct Browser {
     child: Mutex<Child>,
     profile: PathBuf,
     pool: Pool,
+    headless: bool,
     animation_speed: f64,
 }
 
@@ -191,7 +192,15 @@ impl Browser {
             }
 
             // Chrome's own last words say why, such as a missing library.
-            bail!("Chrome exited before DevTools was ready:\n{}", said[said.len().saturating_sub(10)..].join("\n"))
+            let reason = said[said.len().saturating_sub(10)..].join("\n");
+
+            if reason.contains("$DISPLAY") {
+                bail!(
+                    "Chrome has no screen to show its window on. In Docker, add one that you can watch in your own browser: https://github.com/jackbayliss/browser-driver#watching-tests-in-docker\n{reason}"
+                );
+            }
+
+            bail!("Chrome exited before DevTools was ready:\n{reason}")
         })
         .await
         .context("timed out waiting for Chrome to start")??;
@@ -202,16 +211,50 @@ impl Browser {
         let connection = Connection::connect(&ws_url).await?;
         let pool = Pool::warm(&connection, options.pool_size, options.animation_speed);
 
-        Ok(Self { connection, child: Mutex::new(child), profile, pool, animation_speed: options.animation_speed })
+        Ok(Self {
+            connection,
+            child: Mutex::new(child),
+            profile,
+            pool,
+            headless: options.headless,
+            animation_speed: options.animation_speed,
+        })
     }
 
     /// A page in its own isolated browser context, with no cookies or storage shared with any other.
     /// Comes from the pool when one is ready, so it's usually instant.
     pub async fn new_page(&self) -> Result<Page> {
-        match self.pool.ready.lock().await.try_recv() {
-            Ok(page) => Ok(page),
-            Err(_) => Page::create(self.connection.clone(), self.animation_speed).await,
+        let page = match self.ready_page().await {
+            Some(page) => page,
+            None => Page::create(self.connection.clone(), self.animation_speed).await?,
+        };
+
+        // Each page has its own window, and the last test's would be left on top of this one's.
+        if !self.headless {
+            page.bring_to_front().await?;
         }
+
+        Ok(page)
+    }
+
+    /// Whether Chrome's window is showing, for a person to watch.
+    pub fn is_headed(&self) -> bool {
+        !self.headless
+    }
+
+    /// A page from the pool, passing over any that crashed while it waited there.
+    async fn ready_page(&self) -> Option<Page> {
+        let mut ready = self.pool.ready.lock().await;
+
+        while let Ok(page) = ready.try_recv() {
+            if !page.has_crashed() {
+                return Some(page);
+            }
+
+            drop(page.close().await);
+        }
+
+        None
     }
 
     /// Hands a finished page back. It's reset in the background (cookies and storage cleared,
@@ -220,7 +263,7 @@ impl Browser {
         let sender = self.pool.sender.clone();
 
         tokio::spawn(async move {
-            match page.reset().await {
+            match page.unless_crashed(page.reset()).await {
                 Ok(()) => drop(sender.send(page)),
                 Err(_) => drop(page.close().await),
             }

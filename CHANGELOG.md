@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.2.3
 
+- Docker: the README shows how to run tests in a container, including Laravel Sail, and how to watch them over VNC from your own browser
+- A page that crashes, as Chrome's do when a container runs out of memory, fails its test at once and says why. It used to wait for up to an hour
+- `BROWSER_DRIVER_HEADED` shows each test's window in front of the last one's, and slows down enough to follow
+- Showing the browser on a machine without a screen says so, and how to add one in Docker
 - A skill for Laravel Boost, which tells agents how to write, run and debug browser tests, locally and in GitHub Actions
 
 ## v0.2.2

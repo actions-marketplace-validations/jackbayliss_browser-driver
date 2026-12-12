@@ -1,5 +1,7 @@
 <?php
 
+use BrowserDriver\DriverException;
+
 /*
 |--------------------------------------------------------------------------
 | Recycled pages
@@ -45,6 +47,22 @@ it('forgets cookies and storage', function () {
     $page->goto(fixtureUrl('basics.html'));
 
     expect($page->evaluate("[localStorage.getItem('left'), sessionStorage.getItem('left')]"))->toBe([null, null]);
+});
+
+it('replaces a page that crashed', function () {
+    $page = driver()->newPage();
+    $page->goto(fixtureUrl('basics.html'));
+    $target = targetOf($page);
+
+    expect(fn () => $page->cdp('Page.crash'))->toThrow(DriverException::class, 'the page crashed at '.fixtureUrl('basics.html'));
+    expect(fn () => $page->goto(fixtureUrl('basics.html')))->toThrow(DriverException::class, 'runs out of memory');
+
+    $page->release();
+
+    $next = page();
+    $next->goto(fixtureUrl('second.html'));
+
+    expect(targetOf($next))->not->toBe($target);
 });
 
 it('forgets history', function () {
