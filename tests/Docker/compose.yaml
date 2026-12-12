@@ -4,14 +4,15 @@ services:
       context: ../..
       dockerfile: tests/Docker/Dockerfile
     environment:
-      DISPLAY: 'screen:0'
+      BROWSER_DRIVER_URL: browser:9222
+    depends_on:
+      - browser
 
-  screen:
+  browser:
+    image: ghcr.io/jackbayliss/browser-driver
     build:
-      dockerfile_inline: |
-        FROM debian:trixie-slim
-        RUN apt-get update && apt-get install -y --no-install-recommends tigervnc-standalone-server novnc websockify
-        RUN echo '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&reconnect=1&resize=scale">' > /usr/share/novnc/index.html
-        CMD websockify --daemon --web /usr/share/novnc 6080 localhost:5900 && exec Xvnc :0 -geometry 1920x1080 -SecurityTypes None -AlwaysShared -ac -listen tcp
+      context: ../..
+      dockerfile: docker/Dockerfile
     ports:
       - '127.0.0.1:6080:6080'
+      - '127.0.0.1:9222:9222'

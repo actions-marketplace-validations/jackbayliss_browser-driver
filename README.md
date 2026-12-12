@@ -209,11 +209,75 @@ jobs:
 
 ### Other CI services
 
-They only need Chrome or Chromium in the image that runs your tests. [Docker](#docker) shows how to add it.
+If the machine that runs your tests has Chrome, there's nothing to add. If it doesn't, as in most containers, run the [Docker image](#docker) beside it. On GitLab, for example:
+
+```yaml
+browser-tests:
+  image: php:8.4
+  services:
+    - name: ghcr.io/jackbayliss/browser-driver
+      alias: browser
+  variables:
+    BROWSER_DRIVER_URL: browser:9222
+  script:
+    - vendor/bin/pest tests/Browser
+```
+
+A GitHub Actions job that runs in a `container` can have it as a service in the same way. One that doesn't already has Chrome, and is faster without it.
 
 ## Docker
 
-Add Chrome to the image that runs your tests. This works on Debian and Ubuntu, for Intel and ARM, so it's right for the official PHP images and for Laravel Sail:
+Pull the image, and tell your tests where it is. It has Chrome in it, so your app's own image doesn't need a browser:
+
+```yaml
+services:
+  app:
+    # ...
+    environment:
+      BROWSER_DRIVER_URL: browser:9222
+
+  browser:
+    image: ghcr.io/jackbayliss/browser-driver
+    ports:
+      - '127.0.0.1:6080:6080'
+```
+
+Then run your tests as usual:
+
+```bash
+docker compose exec app vendor/bin/pest tests/Browser
+```
+
+With Laravel Sail, add `BROWSER_DRIVER_URL` to the `laravel.test` service. There's no Dockerfile to publish and nothing to rebuild.
+
+It works for Dusk and for Pest, on Intel and ARM. The browser uses your tests' own network, so `localhost`, `laravel.test` and every other name mean the same to it as they do to your app.
+
+### Watching tests
+
+Tests run without a window unless you ask for one. To watch, open [localhost:6080](http://localhost:6080), and run a test with `BROWSER_DRIVER_HEADED`:
+
+```bash
+docker compose exec -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest --filter="signs in"
+```
+
+The browser appears in the page you opened, slowed down enough to follow. Leave the page open, and the next run shows there too. To use a VNC app instead, publish port `5900`.
+
+### Options
+
+Everything under [Configuration](#configuration) is set on your app, and works with the image as it does without it. These are set on the `browser` service:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `VNC_PASSWORD` | none | Asks for a password, of up to 8 characters, before showing the screen. |
+| `SCREEN` | `1920x1080` | The size of the screen you watch. |
+
+`latest` works with every version of the package from 0.3.0. To stay on one, use its version as the tag, such as `browser-driver:0.3.0`.
+
+Keep its ports on your own machine, as above, or between containers. Whoever can reach them can use the browser.
+
+### Installing Chrome yourself
+
+You don't need the image if the one that runs your tests has Chrome. On Debian and Ubuntu, for Intel and ARM:
 
 ```dockerfile
 RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" \
@@ -223,51 +287,9 @@ RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrom
 
 On Alpine, it's `RUN apk add --no-cache chromium`.
 
-Your tests then run as they do anywhere else. There's no Selenium container to add, and root works too:
-
-```bash
-docker compose exec app vendor/bin/pest tests/Browser
-```
-
-With Sail, run `php artisan sail:publish` to get a Dockerfile of your own. Add Chrome above its `EXPOSE` line, and run `sail build`.
-
-The driver is downloaded the first time it's needed. To have it in the image, run `vendor/bin/browser-driver install` after `composer install`, as the user that runs the tests.
-
-### Watching tests in Docker
-
-A container has no screen, so give it one that you can see over VNC. Add this to your `compose.yaml`, and set `DISPLAY` on the service that runs your tests (`laravel.test` in Sail):
-
-```yaml
-services:
-  app:
-    # ...
-    environment:
-      DISPLAY: 'screen:0'
-
-  screen:
-    build:
-      dockerfile_inline: |
-        FROM debian:trixie-slim
-        RUN apt-get update && apt-get install -y --no-install-recommends tigervnc-standalone-server novnc websockify
-        RUN echo '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&reconnect=1&resize=scale">' > /usr/share/novnc/index.html
-        CMD websockify --daemon --web /usr/share/novnc 6080 localhost:5900 && exec Xvnc :0 -geometry 1920x1080 -SecurityTypes None -AlwaysShared -ac -listen tcp
-    ports:
-      - '127.0.0.1:6080:6080'
-```
-
-Run `docker compose up -d`, open [localhost:6080](http://localhost:6080), and run a test with its browser showing:
-
-```bash
-docker compose exec -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest --filter="signs in"
-```
-
-The browser appears in the page you opened, slowed down enough to follow. Leave the page open, and the next run shows there too. Tests without `BROWSER_DRIVER_HEADED` don't use the screen.
-
-The screen has no password, so it's only published to your own machine. To use a VNC app instead, publish port `5900` the same way.
-
 ## Working with AI agents
 
-The package comes with a skill for [Laravel Boost](https://github.com/laravel/boost), from version 0.2.3. It tells your agent how to run browser tests, what to look at when one fails, and how to set them up in Docker and GitHub Actions. Install it with:
+The package comes with a skill for [Laravel Boost](https://github.com/laravel/boost), from version 0.2.3 on. It tells your agent how to run browser tests, what to look at when one fails, and how to set them up in Docker and GitHub Actions. Install it with:
 
 ```bash
 php artisan boost:install
@@ -281,7 +303,8 @@ Everything is optional. Each setting is an environment variable, so `.env`, `php
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `BROWSER_DRIVER_HEADED` | `false` | Show the browser window while tests run, slowed down enough to follow. [In Docker too](#watching-tests-in-docker). |
+| `BROWSER_DRIVER_HEADED` | `false` | Show the browser window while tests run, slowed down enough to follow. [In Docker too](#watching-tests). |
+| `BROWSER_DRIVER_URL` | | Where the [Docker image](#docker) is running, such as `browser:9222`, to use its Chrome. |
 | `BROWSER_DRIVER_CHROME` | found for you | The Chrome or Chromium to run. `CHROME_PATH` works too. |
 | `BROWSER_DRIVER_CHROME_ARGS` | | Extra Chrome flags, separated by spaces. |
 | `BROWSER_DRIVER_WINDOW` | `1920,1080` | The window size. |
@@ -301,9 +324,11 @@ BROWSER_DRIVER_HEADED=1 vendor/bin/pest --filter="signs in"
 
 **"Could not start Chrome".** No Chrome was found. Install Google Chrome or Chromium, or set `BROWSER_DRIVER_CHROME` to the browser's full path.
 
-**"Chrome has no screen to show its window on".** `BROWSER_DRIVER_HEADED` is on, but there's no display. In Docker, [add a screen](#watching-tests-in-docker). Anywhere else without one, such as CI, leave it off.
+**"Chrome has no screen to show its window on".** `BROWSER_DRIVER_HEADED` is on, but there's no display. In Docker, use [the image](#docker), which has one. Anywhere else without one, such as CI, leave it off.
 
 **"The page crashed".** Chrome usually ran out of memory. Give Docker more, or run fewer tests at once.
+
+**"Could not reach the browser".** `BROWSER_DRIVER_URL` is set, but the [image](#docker) isn't running there. Check it with `docker compose ps`.
 
 **"Could not download …".** The driver is downloaded from GitHub the first time it runs. Behind a firewall, download `driverd-<platform>` from the [releases page](https://github.com/jackbayliss/browser-driver/releases) yourself and set `BROWSER_DRIVER_BINARY` to it. You can also host the releases on a mirror and set `BROWSER_DRIVER_DOWNLOAD_URL`.
 

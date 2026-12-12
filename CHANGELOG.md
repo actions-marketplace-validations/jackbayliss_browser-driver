@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.0
+
+- A Docker image, `ghcr.io/jackbayliss/browser-driver`, with Chrome in it and a screen you can watch from your own browser. Set `BROWSER_DRIVER_URL` to where it's running, and Dusk and Pest use it with every option they have. It replaces the setup to copy in v0.2.3
+- A command sent after Chrome has closed fails at once. It used to wait forever, which could also leave the driver running after the tests
+
 ## v0.2.3
 
 - Docker: the README shows how to run tests in a container, including Laravel Sail, and how to watch them over VNC from your own browser

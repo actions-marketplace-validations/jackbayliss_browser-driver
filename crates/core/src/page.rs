@@ -804,6 +804,7 @@ impl Page {
     pub async fn set_files(&self, frame: Option<&str>, selector: &str, files: &[String]) -> Result<()> {
         self.run_in(frame, "present", json!([selector, self.timeout_ms]), true).await?;
 
+        let files = futures_util::future::try_join_all(files.iter().map(|file| self.connection.share_file(file))).await?;
         let object = self.object_in(frame, selector).await?.with_context(|| format!("{selector} was not found"))?;
         let set = self.cdp("DOM.setFileInputFiles", json!({ "files": files, "objectId": object })).await;
         let _ = self.call("Runtime.releaseObject", json!({ "objectId": object })).await;

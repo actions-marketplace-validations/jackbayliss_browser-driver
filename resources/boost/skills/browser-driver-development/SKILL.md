@@ -63,53 +63,35 @@ Those need ChromeDriver or Playwright installed, so ask before adding either.
 | Error | Fix |
 | --- | --- |
 | `Could not start Chrome` | Install Chrome or Chromium, or set `BROWSER_DRIVER_CHROME` to its path |
-| `Chrome has no screen` | Turn `BROWSER_DRIVER_HEADED` off, or add the `screen` service under Docker |
+| `Chrome has no screen` | Turn `BROWSER_DRIVER_HEADED` off, or use the Docker image |
+| `could not reach the browser` | Start the `browser` service, or correct `BROWSER_DRIVER_URL` |
 | `the page crashed` | The container ran out of memory. Give it more, or run fewer tests at once |
 | `Could not download` | The first run needs GitHub. Download the file it names, and set `BROWSER_DRIVER_BINARY` to its path |
 | `this client needs driverd/…` | Run `vendor/bin/browser-driver install --force` |
 
 ## Docker and Sail
 
-Run the tests in the app's own container. It only needs Chrome, so don't add a Selenium or Playwright container. On Debian and Ubuntu images, for Intel and ARM:
-
-```dockerfile
-RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" \
-    && apt-get update \
-    && apt-get install -y /tmp/chrome.deb
-```
-
-- **Ubuntu:** don't use `apt-get install chromium`. It installs a stub that can't run in a container.
-- **Alpine:** use `RUN apk add --no-cache chromium`.
-- **Sail:** run `php artisan sail:publish`, add those lines above `EXPOSE` in the Dockerfile that `compose.yaml` builds, and run `sail build`.
-
-```bash
-docker compose exec app vendor/bin/pest tests/Browser
-```
-
-When a person wants to watch, add a screen to `compose.yaml`, and set `DISPLAY` on the service that runs the tests (`laravel.test` in Sail):
+Use the image, which has Chrome in it. Never install a browser in the app's own image, or add a Selenium or Playwright container. In `compose.yaml`, set `BROWSER_DRIVER_URL` on the service that runs the tests (`laravel.test` in Sail):
 
 ```yaml
 services:
   app:
     environment:
-      DISPLAY: 'screen:0'
+      BROWSER_DRIVER_URL: browser:9222
 
-  screen:
-    build:
-      dockerfile_inline: |
-        FROM debian:trixie-slim
-        RUN apt-get update && apt-get install -y --no-install-recommends tigervnc-standalone-server novnc websockify
-        RUN echo '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&reconnect=1&resize=scale">' > /usr/share/novnc/index.html
-        CMD websockify --daemon --web /usr/share/novnc 6080 localhost:5900 && exec Xvnc :0 -geometry 1920x1080 -SecurityTypes None -AlwaysShared -ac -listen tcp
+  browser:
+    image: ghcr.io/jackbayliss/browser-driver
     ports:
       - '127.0.0.1:6080:6080'
 ```
 
-Then run `docker compose up -d`, ask them to open http://localhost:6080, and run the test:
+Run `docker compose up -d`, then the tests as usual. `localhost` means the app's container to the browser too, so no URL in the app or its tests has to change:
 
 ```bash
-docker compose exec -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest --filter="signs in"
+docker compose exec app vendor/bin/pest tests/Browser
 ```
+
+When a person wants to watch, ask them to open http://localhost:6080, and add `-e BROWSER_DRIVER_HEADED=1` after `exec`.
 
 ## GitHub Actions
 
@@ -177,6 +159,7 @@ These are all optional, and can go in `.env`, `phpunit.xml`, or the environment:
 | Variable | What it does |
 | --- | --- |
 | `BROWSER_DRIVER_HEADED` | Shows the browser window |
+| `BROWSER_DRIVER_URL` | Where the Docker image is running, such as `browser:9222` |
 | `BROWSER_DRIVER_CHROME` | The Chrome or Chromium to run, when it isn't found |
 | `BROWSER_DRIVER_CHROME_ARGS` | Extra Chrome flags, separated by spaces |
 | `BROWSER_DRIVER_WINDOW` | The window's size, `1920,1080` unless it's set |

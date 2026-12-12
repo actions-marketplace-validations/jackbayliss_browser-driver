@@ -38,7 +38,7 @@ class Driver
     /**
      * The driver's version. The daemon must be the same one, and releases are tagged with it.
      */
-    public const VERSION = '0.2.3';
+    public const VERSION = '0.3.0';
 
     /**
      * The id of the last request sent.
@@ -55,7 +55,7 @@ class Driver
     /**
      * Start the daemon and connect to it.
      *
-     * Options: binary, headed, pool, animationSpeed, window, chrome, async. Each falls back to its
+     * Options: binary, url, headed, pool, animationSpeed, window, chrome, async. Each falls back to its
      * BROWSER_DRIVER_* environment variable. With async, the connection runs on amphp's event loop,
      * so an HTTP server in the same process keeps serving the browser while a command is waiting.
      */
@@ -191,7 +191,7 @@ class Driver
             $command[] = '--headed';
         }
 
-        foreach (['pool' => '--pool', 'animationSpeed' => '--animation-speed', 'window' => '--window', 'chrome' => '--chrome'] as $key => $flag) {
+        foreach (['url' => '--url', 'pool' => '--pool', 'animationSpeed' => '--animation-speed', 'window' => '--window', 'chrome' => '--chrome'] as $key => $flag) {
             if (isset($options[$key])) {
                 array_push($command, $flag, (string) $options[$key]);
             }
@@ -271,6 +271,7 @@ class Driver
         return array_filter([
             'binary' => $env('BROWSER_DRIVER_BINARY'),
             'headed' => filter_var($env('BROWSER_DRIVER_HEADED'), FILTER_VALIDATE_BOOL),
+            'url' => $env('BROWSER_DRIVER_URL'),
             'pool' => $env('BROWSER_DRIVER_POOL'),
             'animationSpeed' => $env('BROWSER_DRIVER_ANIMATION_SPEED'),
             'window' => $env('BROWSER_DRIVER_WINDOW'),
