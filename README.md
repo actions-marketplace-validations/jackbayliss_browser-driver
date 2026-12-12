@@ -32,6 +32,7 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 - [Getting started with Dusk](#getting-started-with-dusk)
 - [Using it from PHP](#using-it-from-php)
 - [GitHub Actions](#github-actions)
+- [Working with AI agents](#working-with-ai-agents)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
 - [Compatibility](#compatibility)
@@ -215,6 +216,16 @@ apt-get install -y chromium
 
 Containers that run as root are handled for you. To bake the driver into an image, run `vendor/bin/browser-driver install` after `composer install`. It downloads the driver and prints where it's kept.
 
+## Working with AI agents
+
+The package comes with a skill for [Laravel Boost](https://github.com/laravel/boost), from the version after 0.2.2. It tells your agent how to run browser tests, what to look at when one fails, and how to set them up in GitHub Actions. Install it with:
+
+```bash
+php artisan boost:install
+```
+
+Then choose `jackbayliss/browser-driver` from the third-party packages. Not using Boost? Point your agent at [the skill](resources/boost/skills/browser-driver-development/SKILL.md).
+
 ## Configuration
 
 Everything is optional. Each setting is an environment variable, so `.env`, `phpunit.xml` and CI all work.
@@ -306,6 +317,7 @@ crates/driverd  the daemon the PHP client talks to (newline-delimited JSON over 
 runtime/        JavaScript injected into every page: waits, actionability, Playwright's selector engines
 src/            the PHP package: the client, and the Dusk and Pest adapters
 tests/          its tests, plus the Dusk suite run in a fresh Laravel app (tests/Laravel)
+resources/boost what agents are told about writing browser tests with it
 action.yml      the GitHub Action
 ```
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A skill for Laravel Boost, which tells agents how to write, run and debug browser tests, locally and in GitHub Actions
+
 ## v0.2.2
 
 - A window or tab that a test opens is closed when the test ends. One left open kept its page hidden for the next test, where animations never ended and clicks timed out

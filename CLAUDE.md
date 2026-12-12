@@ -58,5 +58,5 @@ Pages are reused between tests, so anything a test can change on a page has to b
 
 - One change per PR, with a description of what changed, why, and how it was checked. For a parity fix, name the upstream test or Dusk/Pest method it fixes. For speed, give before and after numbers.
 - Every job in the Tests workflow must be green: Rust on three operating systems, the PHP client, Pest's own suite on 4.x and 5.x, and the fresh Laravel apps. Don't re-run a failing job until it passes: a flaky job is a bug, so find it.
-- A PR that adds a user-facing setting, behaviour or limitation updates README.md in the same PR.
+- A PR that adds a user-facing setting, behaviour or limitation updates README.md in the same PR, and `resources/boost` when agents need to know it.
 - A PR that changes the wire protocol bumps the version.
