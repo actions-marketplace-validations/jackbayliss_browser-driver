@@ -20,6 +20,7 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 - **Nothing extra to install:** no ChromeDriver, no Selenium, no Node or Playwright, only the Chrome you already have
 - **Use it from any PHP code,** or switch Dusk and Pest onto it with one line
 - **Real drag and drop:** native HTML5 drags and SortableJS work in Dusk, which ChromeDriver can't do
+- **Ready for Docker:** [pull one image](#docker), and watch your tests from your own browser when you want to
 - **One env var to switch back** to ChromeDriver or Playwright
 
 | Suite | Before | With Browser Driver |
@@ -42,7 +43,7 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 ## Requirements
 
 - PHP 8.3 or newer (PHP 8.4 or newer for Pest's browser plugin)
-- Google Chrome or Chromium, on the machine that runs the tests
+- Google Chrome or Chromium, on the machine that runs the tests. Using Docker or Laravel Sail? [Pull the image](#docker) instead, which has Chrome in it
 
 ## Getting started with Pest
 
