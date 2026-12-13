@@ -617,8 +617,12 @@ final class PlaywrightProtocol
 
         $page = $this->pages[$guid]['page'];
 
-        foreach ($this->pages[$guid]['scripts'] as $identifier) {
-            $page->cdp('Page.removeScriptToEvaluateOnNewDocument', ['identifier' => $identifier]);
+        try {
+            foreach ($this->pages[$guid]['scripts'] as $identifier) {
+                $page->cdp('Page.removeScriptToEvaluateOnNewDocument', ['identifier' => $identifier]);
+            }
+        } catch (DriverException) {
+            // The page crashed, which has already failed the test. The driver replaces it.
         }
 
         $page->release();

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.3.0
+
+- A Docker image, `ghcr.io/jackbayliss/browser-driver`, with Chrome in it and a screen you can watch from your own browser. Set `BROWSER_DRIVER_URL` to where it's running, and Dusk and Pest use it with every option they have. It replaces the setup to copy in v0.2.3
+- A command sent after Chrome has closed fails at once. It used to wait forever, which could also leave the driver running after the tests
+
+## v0.2.3
+
+- Docker: the README shows how to run tests in a container, including Laravel Sail, and how to watch them over VNC from your own browser
+- A page that crashes, as Chrome's do when a container runs out of memory, fails its test at once and says why. It used to wait for up to an hour
+- `BROWSER_DRIVER_HEADED` shows each test's window in front of the last one's, and slows down enough to follow
+- Showing the browser on a machine without a screen says so, and how to add one in Docker
+- A skill for Laravel Boost, which tells agents how to write, run and debug browser tests, locally and in GitHub Actions
+
+## v0.2.2
+
+- A window or tab that a test opens is closed when the test ends. One left open kept its page hidden for the next test, where animations never ended and clicks timed out
+- A page that's used again always runs its JavaScript. Chrome could load it before JavaScript was back on, so its buttons did nothing
+- Dusk: a page has as long to load as WebDriver gives it, 300 seconds, rather than the five that Dusk waits for other things. A visit on a slow machine failed here that passed on ChromeDriver
+- Changing a page's `timeout` after it's opened also changes how long it has to load
+- Chrome has 120 seconds to start rather than 30, for the first start on a cold machine
+- The first check of a page with an `autofocus` element waits for Chrome to focus it
+
 ## v0.2.1
 
 - Dragging onto a target below the fold no longer scrolls the source out from under the pointer, so the drop lands where it should

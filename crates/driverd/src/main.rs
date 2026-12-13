@@ -6,6 +6,9 @@
 //! `__driverReport()` since its last reply, when there are any.
 //! On start the daemon prints `listening 127.0.0.1:<port> driverd/<version>` on stdout. It exits when stdin closes,
 //! so it never outlives the process that started it.
+//!
+//! `driverd serve [address]` instead starts a Chrome for each driverd that asks for one with `--url` or
+//! BROWSER_DRIVER_URL, so that Chrome can run in a container of its own.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -26,6 +29,15 @@ async fn main() -> Result<()> {
     if std::env::args().any(|arg| arg == "--version") {
         println!("driverd {VERSION}");
         return Ok(());
+    }
+
+    // `driverd serve` is what the Docker image runs.
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        let address = std::env::args().nth(2).unwrap_or_else(|| "127.0.0.1:9222".into());
+        let listener = TcpListener::bind(&address).await.with_context(|| format!("could not listen on {address}"))?;
+        println!("Ready for tests on {}", listener.local_addr()?);
+
+        return driver_core::serve(listener, LaunchOptions::default().executable).await;
     }
 
     let browser = Arc::new(Browser::launch(options_from_args()?).await?);
@@ -59,6 +71,7 @@ fn options_from_args() -> Result<LaunchOptions> {
 
         match arg.as_str() {
             "--headed" => options.headless = false,
+            "--url" => options.url = Some(value()?),
             "--chrome" => options.executable = PathBuf::from(value()?),
             "--pool" => options.pool_size = value()?.parse()?,
             "--animation-speed" => options.animation_speed = value()?.parse()?,
@@ -154,7 +167,26 @@ async fn handle(browser: &Browser, pages: &mut HashMap<String, Page>, next_page:
         page.set_timeout(Duration::from_millis(ms));
     }
 
+    // Set by every command, so a recycled page never keeps the last client's.
+    page.set_load_timeout(request.get("loadTimeout").and_then(Value::as_u64).map(Duration::from_millis));
+
     let page = &*page;
+
+    // Only for whoever is watching: nothing in a test needs it.
+    if browser.is_headed() && WATCHED.contains(&cmd) {
+        tokio::time::sleep(WATCHING_PAUSE).await;
+    }
+
+    page.unless_crashed(act(page, cmd, &request)).await
+}
+
+/// The commands that a person watching sees happen, and how long they get to follow each one.
+const WATCHED: &[&str] = &["goto", "back", "forward", "click", "drag", "fill", "keys", "batch"];
+const WATCHING_PAUSE: Duration = Duration::from_millis(300);
+
+/// Runs a command on the page it's for.
+async fn act(page: &Page, cmd: &str, request: &Map<String, Value>) -> Result<Value> {
+    let string = |key: &str| request.get(key).and_then(Value::as_str).with_context(|| format!("{cmd} needs \"{key}\""));
 
     // Commands that act on elements run in the main frame, or in the child frame named by id.
     let frame = request.get("frame").and_then(Value::as_str);

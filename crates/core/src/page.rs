@@ -141,8 +141,12 @@ pub struct Page {
     history_start: AtomicI64,
     /// The JavaScript dialog (alert, confirm, prompt) open on the page, as Chrome announced it.
     dialog: watch::Receiver<Option<Value>>,
+    /// Whether Chrome lost the page's process, which nothing sent to it survives.
+    crashed: watch::Receiver<bool>,
     listener: JoinHandle<()>,
     timeout_ms: u64,
+    /// How long a document has to load, when that's not the same as everything else.
+    load_timeout: Option<Duration>,
     /// The main-world execution context of every frame, by frame id, kept up to date from events.
     contexts: watch::Receiver<HashMap<String, i64>>,
 }
@@ -160,6 +164,7 @@ impl Page {
 
         let (state, load) = watch::channel(LoadState::default());
         let (dialog_state, dialog) = watch::channel(None);
+        let (crash_state, crashed) = watch::channel(false);
         let (url, origins) = (Arc::default(), Arc::default());
         let (frame_contexts, contexts) = watch::channel(HashMap::new());
         let listener = tokio::spawn(track_loads(
@@ -168,6 +173,7 @@ impl Page {
             target_id.clone(),
             state,
             dialog_state,
+            crash_state,
             Arc::clone(&url),
             Arc::clone(&origins),
             frame_contexts,
@@ -175,6 +181,7 @@ impl Page {
 
         let session = Some(&*session_id);
         tokio::try_join!(
+            connection.call(session, "Inspector.enable", json!({})),
             connection.call(session, "Page.enable", json!({})),
             connection.call(session, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": &*RUNTIME })),
             connection.call(session, "Runtime.evaluate", json!({ "expression": &*RUNTIME })),
@@ -195,8 +202,10 @@ impl Page {
             frozen: AtomicBool::new(false),
             history_start: AtomicI64::new(1),
             dialog,
+            crashed,
             listener,
             timeout_ms: 5_000,
+            load_timeout: None,
             contexts,
         })
     }
@@ -206,26 +215,35 @@ impl Page {
         self.timeout_ms = timeout.as_millis() as u64;
     }
 
+    /// How long a document has to load, or None for as long as any other wait. WebDriver keeps the
+    /// two apart: finding a button should fail soon, but a page is only slow.
+    pub fn set_load_timeout(&mut self, timeout: Option<Duration>) {
+        self.load_timeout = timeout;
+    }
+
+    fn load_timeout(&self) -> Duration {
+        self.load_timeout.unwrap_or_else(|| self.timeout())
+    }
+
     pub async fn goto(&self, url: &str) -> Result<()> {
         let before = self.load.borrow().loads;
         let mut load = self.load.clone();
 
-        let navigate = self.call("Page.navigate", json!({ "url": url }));
-
-        // A recycled page was frozen on its last document; thaw it in the same round trip as the navigation.
+        // A recycled page was frozen on its last document. It's thawed before the navigation, not in
+        // the same round trip: Chrome could start on the new document first, and leave its scripts out.
         let thawing = self.frozen.swap(false, Ordering::Relaxed);
 
-        let result = if thawing {
-            tokio::try_join!(self.call("Emulation.setScriptExecutionDisabled", json!({ "value": false })), navigate)?.1
-        } else {
-            navigate.await?
-        };
+        if thawing {
+            self.call("Emulation.setScriptExecutionDisabled", json!({ "value": false })).await?;
+        }
+
+        let result = self.call("Page.navigate", json!({ "url": url })).await?;
 
         if let Some(error) = result.get("errorText").and_then(Value::as_str) {
             bail!("navigating to {url} failed: {error}");
         }
 
-        timeout(self.timeout(), load.wait_for(|state| state.loads > before && !state.loading))
+        timeout(self.load_timeout(), load.wait_for(|state| state.loads > before && !state.loading))
             .await
             .with_context(|| format!("timed out waiting for {url} to load"))??;
 
@@ -494,7 +512,7 @@ impl Page {
 
             let done = |state: &LoadState| (state.loads > before.loads && !state.loading) || state.abandoned > before.abandoned;
 
-            timeout(self.timeout(), load.wait_for(done))
+            timeout(self.load_timeout(), load.wait_for(done))
                 .await
                 .with_context(|| format!("timed out waiting for the page to load after {}", action()))??;
         }
@@ -533,7 +551,7 @@ impl Page {
         self.call("Page.navigateToHistoryEntry", json!({ "entryId": entry["id"] })).await?;
 
         timeout(
-            self.timeout(),
+            self.load_timeout(),
             load.wait_for(|state| (state.loads > before.loads && !state.loading) || state.within_document > before.within_document),
         )
         .await
@@ -672,6 +690,30 @@ impl Page {
         }
     }
 
+    /// Runs the future unless the page crashes, now or before. Chrome never replies to a command
+    /// sent to a crashed page, so without this it would be waited for forever.
+    pub async fn unless_crashed<T>(&self, future: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut crashed = self.crashed.clone();
+
+        tokio::select! {
+            biased;
+            Ok(_) = crashed.wait_for(|crashed| *crashed) => bail!(
+                "the page crashed at {}. Chrome usually does this when the machine or container runs out of memory, so give it more, or run fewer tests at once",
+                self.url.lock().unwrap()
+            ),
+            result = future => result,
+        }
+    }
+
+    pub(crate) fn has_crashed(&self) -> bool {
+        *self.crashed.borrow()
+    }
+
+    /// Puts the page's window in front of the others, for whoever is watching.
+    pub(crate) async fn bring_to_front(&self) -> Result<()> {
+        self.unless_crashed(self.call("Page.bringToFront", json!({}))).await.map(drop)
+    }
+
     /// Sends any CDP command to the page's session, for features the driver has no command for yet.
     /// If the command opens a dialog (setting files can fire a change handler that alerts), Chrome
     /// holds its reply until the dialog closes, so it returns null and leaves the dialog to handle.
@@ -762,6 +804,7 @@ impl Page {
     pub async fn set_files(&self, frame: Option<&str>, selector: &str, files: &[String]) -> Result<()> {
         self.run_in(frame, "present", json!([selector, self.timeout_ms]), true).await?;
 
+        let files = futures_util::future::try_join_all(files.iter().map(|file| self.connection.share_file(file))).await?;
         let object = self.object_in(frame, selector).await?.with_context(|| format!("{selector} was not found"))?;
         let set = self.cdp("DOM.setFileInputFiles", json!({ "files": files, "objectId": object })).await;
         let _ = self.call("Runtime.releaseObject", json!({ "objectId": object })).await;
@@ -807,6 +850,8 @@ impl Page {
             self.handle_dialog(false, None).await?;
         }
 
+        self.close_popups().await?;
+
         tokio::try_join!(
             self.call("Emulation.setScriptExecutionDisabled", json!({ "value": true })),
             self.call("Page.stopLoading", json!({})),
@@ -825,6 +870,22 @@ impl Page {
         tokio::try_join!(self.call("Network.clearBrowserCookies", json!({})), clear_origins)?;
 
         Ok(())
+    }
+
+    /// Closes the windows and tabs the page opened. One left in front of it would keep it hidden, and
+    /// Chrome doesn't draw a hidden page: its animations never end, so nothing on it can be clicked.
+    async fn close_popups(&self) -> Result<()> {
+        let targets = self.connection.call(None, "Target.getTargets", json!({})).await?;
+
+        let popups = targets["targetInfos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|target| target["type"] == "page" && target["browserContextId"] == *self.context_id)
+            .filter(|target| target["targetId"] != *self.main_frame_id)
+            .map(|target| self.connection.call(None, "Target.closeTarget", json!({ "targetId": target["targetId"] })));
+
+        futures_util::future::try_join_all(popups).await.map(drop)
     }
 
     /// Undoes every override a test can set through the driver or CDP: viewport, locale, timezone,
@@ -881,7 +942,7 @@ impl Page {
     async fn settle(&self) -> Result<()> {
         let mut load = self.load.clone();
 
-        timeout(self.timeout(), load.wait_for(|state| !state.loading)).await.context("timed out waiting for the page to load")??;
+        timeout(self.load_timeout(), load.wait_for(|state| !state.loading)).await.context("timed out waiting for the page to load")??;
 
         Ok(())
     }
@@ -936,6 +997,7 @@ async fn track_loads(
     main_frame_id: String,
     state: watch::Sender<LoadState>,
     dialog: watch::Sender<Option<Value>>,
+    crashed: watch::Sender<bool>,
     url: Arc<Mutex<String>>,
     origins: Arc<Mutex<HashSet<String>>>,
     contexts: watch::Sender<HashMap<String, i64>>,
@@ -1001,6 +1063,9 @@ async fn track_loads(
             }
             "Page.javascriptDialogClosed" => {
                 dialog.send_replace(None);
+            }
+            "Inspector.targetCrashed" => {
+                crashed.send_replace(true);
             }
             "Page.loadEventFired" => state.send_modify(|state| {
                 state.loads += 1;

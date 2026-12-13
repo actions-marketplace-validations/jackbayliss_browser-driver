@@ -1,5 +1,7 @@
 <?php
 
+use BrowserDriver\DriverException;
+
 /*
 |--------------------------------------------------------------------------
 | Recycled pages
@@ -45,6 +47,22 @@ it('forgets cookies and storage', function () {
     $page->goto(fixtureUrl('basics.html'));
 
     expect($page->evaluate("[localStorage.getItem('left'), sessionStorage.getItem('left')]"))->toBe([null, null]);
+});
+
+it('replaces a page that crashed', function () {
+    $page = driver()->newPage();
+    $page->goto(fixtureUrl('basics.html'));
+    $target = targetOf($page);
+
+    expect(fn () => $page->cdp('Page.crash'))->toThrow(DriverException::class, 'the page crashed at '.fixtureUrl('basics.html'));
+    expect(fn () => $page->goto(fixtureUrl('basics.html')))->toThrow(DriverException::class, 'runs out of memory');
+
+    $page->release();
+
+    $next = page();
+    $next->goto(fixtureUrl('second.html'));
+
+    expect(targetOf($next))->not->toBe($target);
 });
 
 it('forgets history', function () {
@@ -115,4 +133,44 @@ it('closes a dialog left open', function () {
     $page->goto(fixtureUrl('basics.html'));
 
     expect($page->evaluate('document.title'))->toBe('Basics');
+});
+
+it('runs the scripts of every page it opens', function () {
+    foreach (range(1, 5) as $visit) {
+        $page = recycled(fn ($page) => $page->goto(fixtureUrl('basics.html')));
+
+        $page->goto(fixtureUrl('dialogs.html'));
+
+        expect($page->evaluate("document.getElementById('alert').onclick !== null"))->toBeTrue();
+
+        // Hand every page back now, so the next visit gets one that's been used.
+        array_map(fn ($page) => $page->release(), OpenPages::$pages);
+        OpenPages::$pages = [];
+    }
+});
+
+it('forgets how long a page had to load', function () {
+    $page = recycled(function ($page) {
+        $page->loadTimeout = 100;
+
+        expect(fn () => $page->goto(fixtureUrl('slow-page')))->toThrow(BrowserDriver\DriverException::class, 'timed out waiting for');
+    });
+
+    expect($page->goto(fixtureUrl('slow-page'))->run('read', ['#heading']))->toBe('Worth the wait');
+});
+
+it('closes the windows a page opened', function () {
+    $page = recycled(function ($page) {
+        $page->goto(fixtureUrl('popup.html'))->click('#open');
+
+        expect($page->evaluate('document.visibilityState'))->toBe('hidden');
+    });
+
+    $page->goto(fixtureUrl('basics.html'));
+
+    // Chrome only draws a page that nothing is in front of, and animations wait to be drawn.
+    $drawn = $page->evaluate('new Promise((resolve) => { requestAnimationFrame(() => resolve(true)); setTimeout(() => resolve(false), 1500) })');
+
+    expect($page->evaluate('document.visibilityState'))->toBe('visible')
+        ->and($drawn)->toBeTrue();
 });

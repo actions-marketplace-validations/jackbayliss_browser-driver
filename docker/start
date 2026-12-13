@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+# Left behind when the container is restarted.
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+
+if [ -n "$VNC_PASSWORD" ]; then
+    (umask 077 && echo "$VNC_PASSWORD" | vncpasswd -f > /tmp/vnc-password)
+    security="-SecurityTypes VncAuth -PasswordFile /tmp/vnc-password"
+else
+    security="-SecurityTypes None"
+fi
+
+Xvnc :0 -geometry "$SCREEN" $security -AlwaysShared -ac > /tmp/screen.log 2>&1 &
+websockify --web /usr/share/novnc 6080 localhost:5900 > /tmp/novnc.log 2>&1 &
+
+exec driverd serve 0.0.0.0:9222

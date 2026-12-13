@@ -8,6 +8,8 @@ name: Release
 # hand, or on a pull request that touches the build), it builds every binary and stops there, so a
 # broken platform shows up before release day. The PHP client downloads the binary that matches
 # its own version, so the two always agree.
+#
+# The Docker image, ghcr.io/jackbayliss/browser-driver, is built here too, and published with the release.
 on:
   workflow_run:
     workflows: [Tests]
@@ -16,7 +18,7 @@ on:
   push:
     tags: ['v*.*.*']
   pull_request:
-    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'runtime/**', '.github/workflows/release.yml']
+    paths: ['Cargo.toml', 'Cargo.lock', 'crates/**', 'runtime/**', 'docker/**', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -129,8 +131,46 @@ jobs:
           name: driverd-${{ matrix.name }}
           path: dist/*
 
+  image:
+    name: Docker image (${{ matrix.arch }})
+    needs: version
+    if: >-
+      !cancelled() && needs.version.result == 'success' &&
+      (github.event_name != 'workflow_run' || needs.version.outputs.tag != '')
+    runs-on: ${{ matrix.os }}
+
+    permissions:
+      contents: read
+      packages: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag || 'test' }}-${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+
+      - name: Build
+        run: docker build --file docker/Dockerfile --tag "$IMAGE" .
+
+      - name: Push
+        if: needs.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+
   release:
-    needs: [version, build]
+    needs: [version, build, image]
     if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
 
@@ -186,3 +226,25 @@ jobs:
           gh release create "$TAG" driverd-* checksums.txt --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --title "$TAG" --generate-notes
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  # Last, so that `latest` is never ahead of the release.
+  publish-image:
+    name: Publish the Docker image
+    needs: [version, release]
+    runs-on: ubuntu-latest
+
+    permissions:
+      packages: write
+
+    steps:
+      - name: Tag it for both processors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          version=${TAG#v}
+          docker buildx imagetools create \
+            --tag "$IMAGE:latest" --tag "$IMAGE:$version" --tag "$IMAGE:${version%.*}" \
+            "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"

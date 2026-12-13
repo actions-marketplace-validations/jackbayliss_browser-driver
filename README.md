@@ -20,6 +20,7 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 - **Nothing extra to install:** no ChromeDriver, no Selenium, no Node or Playwright, only the Chrome you already have
 - **Use it from any PHP code,** or switch Dusk and Pest onto it with one line
 - **Real drag and drop:** native HTML5 drags and SortableJS work in Dusk, which ChromeDriver can't do
+- **Ready for Docker:** [pull one image](#docker), and watch your tests from your own browser when you want to
 - **One env var to switch back** to ChromeDriver or Playwright
 
 | Suite | Before | With Browser Driver |
@@ -32,6 +33,8 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 - [Getting started with Dusk](#getting-started-with-dusk)
 - [Using it from PHP](#using-it-from-php)
 - [GitHub Actions](#github-actions)
+- [Docker](#docker)
+- [Working with AI agents](#working-with-ai-agents)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
 - [Compatibility](#compatibility)
@@ -40,7 +43,7 @@ Browser Driver is a small Rust daemon that drives Chrome directly over the Chrom
 ## Requirements
 
 - PHP 8.3 or newer (PHP 8.4 or newer for Pest's browser plugin)
-- Google Chrome or Chromium, on the machine that runs the tests
+- Google Chrome or Chromium, on the machine that runs the tests. Using Docker or Laravel Sail? [Pull the image](#docker) instead, which has Chrome in it
 
 ## Getting started with Pest
 
@@ -205,15 +208,95 @@ jobs:
 | `chrome` | the runner's Chrome | A Chrome to install and test with: `stable`, `beta`, `dev`, `canary` or a version number. |
 | `cache` | `true` | Keep the downloaded driver in the Actions cache. |
 
-### Other CI services and Docker
+### Other CI services
 
-Install Chrome or Chromium in the image that runs your tests. For example, on Debian or Ubuntu:
+If the machine that runs your tests has Chrome, there's nothing to add. If it doesn't, as in most containers, run the [Docker image](#docker) beside it. On GitLab, for example:
 
-```bash
-apt-get install -y chromium
+```yaml
+browser-tests:
+  image: php:8.4
+  services:
+    - name: ghcr.io/jackbayliss/browser-driver
+      alias: browser
+  variables:
+    BROWSER_DRIVER_URL: browser:9222
+  script:
+    - vendor/bin/pest tests/Browser
 ```
 
-Containers that run as root are handled for you. To bake the driver into an image, run `vendor/bin/browser-driver install` after `composer install`. It downloads the driver and prints where it's kept.
+A GitHub Actions job that runs in a `container` can have it as a service in the same way. One that doesn't already has Chrome, and is faster without it.
+
+## Docker
+
+Pull the image, and tell your tests where it is. It has Chrome in it, so your app's own image doesn't need a browser:
+
+```yaml
+services:
+  app:
+    # ...
+    environment:
+      BROWSER_DRIVER_URL: browser:9222
+
+  browser:
+    image: ghcr.io/jackbayliss/browser-driver
+    ports:
+      - '127.0.0.1:6080:6080'
+```
+
+Then run your tests as usual:
+
+```bash
+docker compose exec app vendor/bin/pest tests/Browser
+```
+
+With Laravel Sail, add `BROWSER_DRIVER_URL` to the `laravel.test` service. There's no Dockerfile to publish and nothing to rebuild.
+
+It works for Dusk and for Pest, on Intel and ARM. The browser uses your tests' own network, so `localhost`, `laravel.test` and every other name mean the same to it as they do to your app.
+
+### Watching tests
+
+Tests run without a window unless you ask for one. To watch, open [localhost:6080](http://localhost:6080), and run a test with `BROWSER_DRIVER_HEADED`:
+
+```bash
+docker compose exec -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest --filter="signs in"
+```
+
+The browser appears in the page you opened, slowed down enough to follow. Leave the page open, and the next run shows there too. To use a VNC app instead, publish port `5900`.
+
+### Options
+
+Everything under [Configuration](#configuration) is set on your app, and works with the image as it does without it. These are set on the `browser` service:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `VNC_PASSWORD` | none | Asks for a password, of up to 8 characters, before showing the screen. |
+| `SCREEN` | `1920x1080` | The size of the screen you watch. |
+
+`latest` works with every version of the package from 0.3.0. To stay on one, use its version as the tag, such as `browser-driver:0.3.0`.
+
+Keep its ports on your own machine, as above, or between containers. Whoever can reach them can use the browser.
+
+### Installing Chrome yourself
+
+You don't need the image if the one that runs your tests has Chrome. On Debian and Ubuntu, for Intel and ARM:
+
+```dockerfile
+RUN curl -fsSLo /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" \
+    && apt-get update \
+    && apt-get install -y /tmp/chrome.deb
+```
+
+On Alpine, it's `RUN apk add --no-cache chromium`.
+
+## Working with AI agents
+
+The package comes with a skill for [Laravel Boost](https://github.com/laravel/boost), from version 0.2.3 on. It tells your agent how to run browser tests, what to look at when one fails, and how to set them up in Docker and GitHub Actions. Install it with:
+
+```bash
+php artisan boost:install
+```
+
+Then choose `jackbayliss/browser-driver` from the third-party packages. Not using Boost? Point your agent at [the skill](resources/boost/skills/browser-driver-development/SKILL.md).
 
 ## Configuration
 
@@ -221,7 +304,8 @@ Everything is optional. Each setting is an environment variable, so `.env`, `php
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `BROWSER_DRIVER_HEADED` | `false` | Show the browser window while tests run. |
+| `BROWSER_DRIVER_HEADED` | `false` | Show the browser window while tests run, slowed down enough to follow. [In Docker too](#watching-tests). |
+| `BROWSER_DRIVER_URL` | | Where the [Docker image](#docker) is running, such as `browser:9222`, to use its Chrome. |
 | `BROWSER_DRIVER_CHROME` | found for you | The Chrome or Chromium to run. `CHROME_PATH` works too. |
 | `BROWSER_DRIVER_CHROME_ARGS` | | Extra Chrome flags, separated by spaces. |
 | `BROWSER_DRIVER_WINDOW` | `1920,1080` | The window size. |
@@ -240,6 +324,12 @@ BROWSER_DRIVER_HEADED=1 vendor/bin/pest --filter="signs in"
 ## Troubleshooting
 
 **"Could not start Chrome".** No Chrome was found. Install Google Chrome or Chromium, or set `BROWSER_DRIVER_CHROME` to the browser's full path.
+
+**"Chrome has no screen to show its window on".** `BROWSER_DRIVER_HEADED` is on, but there's no display. In Docker, use [the image](#docker), which has one. Anywhere else without one, such as CI, leave it off.
+
+**"The page crashed".** Chrome usually ran out of memory. Give Docker more, or run fewer tests at once.
+
+**"Could not reach the browser".** `BROWSER_DRIVER_URL` is set, but the [image](#docker) isn't running there. Check it with `docker compose ps`.
 
 **"Could not download …".** The driver is downloaded from GitHub the first time it runs. Behind a firewall, download `driverd-<platform>` from the [releases page](https://github.com/jackbayliss/browser-driver/releases) yourself and set `BROWSER_DRIVER_BINARY` to it. You can also host the releases on a mirror and set `BROWSER_DRIVER_DOWNLOAD_URL`.
 
@@ -306,6 +396,8 @@ crates/driverd  the daemon the PHP client talks to (newline-delimited JSON over 
 runtime/        JavaScript injected into every page: waits, actionability, Playwright's selector engines
 src/            the PHP package: the client, and the Dusk and Pest adapters
 tests/          its tests, plus the Dusk suite run in a fresh Laravel app (tests/Laravel)
+                and in Docker (tests/Docker)
+resources/boost what agents are told about writing browser tests with it
 action.yml      the GitHub Action
 ```
 

@@ -146,6 +146,38 @@ jobs:
           path: pest-plugin-browser/tests/Browser/Screenshots
           if-no-files-found: ignore
 
+  docker:
+    name: Docker (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+
+    defaults:
+      run:
+        working-directory: tests/Docker
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the image, and an app without a browser
+        run: docker compose build
+
+      - name: Run the app's browser tests
+        run: docker compose run --rm app vendor/bin/pest tests/Browser
+
+      - name: Run them on the screen
+        run: docker compose run --rm -e BROWSER_DRIVER_HEADED=1 app vendor/bin/pest tests/Browser
+
+      - name: Check the screen can be watched
+        run: curl -fsS http://localhost:6080/vnc.html | grep -i novnc > /dev/null
+
+      - name: Show what the browser's container said
+        if: failure()
+        run: docker compose logs browser
+
   laravel:
     name: New Laravel app with ${{ matrix.stack }} (${{ matrix.os }})
     needs: rust

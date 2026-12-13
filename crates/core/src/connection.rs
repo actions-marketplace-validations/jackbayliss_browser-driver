@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::page::REPORT_BINDING;
+use crate::remote::Remote;
 
 /// A CDP event, tagged with the session it belongs to.
 #[derive(Clone, Debug)]
@@ -20,7 +21,8 @@ pub struct Event {
 }
 
 type Reply = std::result::Result<Value, String>;
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Reply>>>>;
+/// The commands waiting for a reply, or None once the connection has closed and there won't be any.
+type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Reply>>>>>;
 type Reports = Arc<Mutex<HashMap<Arc<str>, Vec<String>>>>;
 type Logs = Arc<Mutex<HashMap<Arc<str>, Vec<Value>>>>;
 
@@ -41,23 +43,17 @@ struct Inner {
     events: broadcast::Sender<Event>,
     reports: Reports,
     logs: Logs,
+    remote: Option<Remote>,
 }
 
 impl Connection {
-    pub async fn connect(ws_url: &str) -> Result<Self> {
-        let address = ws_url
-            .strip_prefix("ws://")
-            .and_then(|rest| rest.split('/').next())
-            .with_context(|| format!("unexpected DevTools URL {ws_url}"))?;
-
-        let stream = TcpStream::connect(address).await?;
-        stream.set_nodelay(true)?;
-
+    /// Opens Chrome's websocket on the stream. `remote` is where Chrome is, if not on this machine.
+    pub async fn connect(stream: TcpStream, ws_url: &str, remote: Option<Remote>) -> Result<Self> {
         let (socket, _) = tokio_tungstenite::client_async(ws_url, stream).await?;
         let (mut sink, mut source) = socket.split();
 
         let (outgoing, mut queue) = mpsc::unbounded_channel::<Message>();
-        let pending: Pending = Arc::default();
+        let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         let (events, _) = broadcast::channel(4096);
         let reports: Reports = Arc::default();
         let logs: Logs = Arc::default();
@@ -81,7 +77,7 @@ impl Connection {
                 let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
 
                 if let Some(id) = value.get("id").and_then(Value::as_u64) {
-                    if let Some(sender) = replies.lock().unwrap().remove(&id) {
+                    if let Some(sender) = replies.lock().unwrap().as_mut().and_then(|replies| replies.remove(&id)) {
                         let _ = sender.send(match value.get("error") {
                             Some(error) => Err(error["message"].as_str().unwrap_or("unknown CDP error").to_owned()),
                             None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
@@ -121,11 +117,20 @@ impl Connection {
                 }
             }
 
-            // Dropping the senders fails every in-flight command with "connection closed".
-            replies.lock().unwrap().clear();
+            // Dropping the senders fails every in-flight command with "connection closed", and later
+            // ones as they're sent.
+            replies.lock().unwrap().take();
         });
 
-        Ok(Self { inner: Arc::new(Inner { next_id: AtomicU64::new(1), outgoing, pending, events, reports, logs }) })
+        Ok(Self { inner: Arc::new(Inner { next_id: AtomicU64::new(1), outgoing, pending, events, reports, logs, remote }) })
+    }
+
+    /// The file's path as Chrome sees it, copied over first when Chrome is somewhere else.
+    pub async fn share_file(&self, path: &str) -> Result<String> {
+        match &self.inner.remote {
+            Some(remote) => remote.upload(path).await,
+            None => Ok(path.to_owned()),
+        }
     }
 
     pub async fn call(&self, session_id: Option<&str>, method: &str, params: Value) -> Result<Value> {
@@ -137,7 +142,10 @@ impl Connection {
     pub fn send(&self, session_id: Option<&str>, method: &str, params: Value) -> impl Future<Output = Result<Value>> + use<> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, reply) = oneshot::channel();
-        self.inner.pending.lock().unwrap().insert(id, sender);
+
+        if let Some(pending) = self.inner.pending.lock().unwrap().as_mut() {
+            pending.insert(id, sender);
+        }
 
         let mut message = json!({ "id": id, "method": method, "params": params });
 
@@ -230,6 +238,28 @@ fn describe(argument: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn commands_fail_once_the_browser_has_gone() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+
+        let browser = tokio::spawn(async move {
+            let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            // Goes away while the first command is waiting.
+            socket.next().await
+        });
+
+        let stream = TcpStream::connect(address).await.unwrap();
+        let connection = Connection::connect(stream, &format!("ws://{address}/"), None).await.unwrap();
+
+        for _ in 0..2 {
+            let error = connection.call(None, "Browser.getVersion", json!({})).await.unwrap_err();
+            assert_eq!(error.to_string(), "Browser.getVersion: connection closed");
+        }
+
+        browser.await.unwrap();
+    }
 
     #[test]
     fn console_messages_read_as_chromedriver_has_them() {

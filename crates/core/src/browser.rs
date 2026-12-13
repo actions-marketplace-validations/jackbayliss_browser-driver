@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
@@ -12,6 +14,7 @@ use tokio::time::timeout;
 
 use crate::Page;
 use crate::connection::Connection;
+use crate::remote::Remote;
 
 /// How long Chrome has to start. It's usually well under a second, but the first start on a cold
 /// machine reads all of Chrome from disk, and a busy Windows runner has taken over 30 seconds. One
@@ -50,6 +53,8 @@ const QUIET_FLAGS: &[&str] = &[
 #[derive(Clone, Debug)]
 pub struct LaunchOptions {
     pub executable: PathBuf,
+    /// Where to have Chrome started instead, as `serve` does, rather than on this machine.
+    pub url: Option<String>,
     pub headless: bool,
     pub args: Vec<String>,
     /// How many pages to build at launch. Building one costs well over 100 ms (a new context
@@ -64,6 +69,7 @@ impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
             executable: std::env::var_os("DRIVER_CHROME").map(PathBuf::from).unwrap_or_else(default_chrome),
+            url: std::env::var("BROWSER_DRIVER_URL").ok().filter(|url| !url.is_empty()),
             headless: true,
             args: vec!["--window-size=1920,1080".into()],
             pool_size: 2,
@@ -125,11 +131,93 @@ fn chrome_arguments(options: &LaunchOptions) -> Vec<String> {
     arguments
 }
 
+/// A running Chrome, with a profile of its own.
+pub(crate) struct Chrome {
+    child: Child,
+    pub profile: PathBuf,
+    /// Its DevTools websocket.
+    pub url: String,
+}
+
+impl Chrome {
+    pub async fn start(executable: &Path, args: &[String]) -> Result<Self> {
+        // One process can start several at once, and some clocks are too coarse to tell them apart.
+        static STARTED: AtomicU64 = AtomicU64::new(0);
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let started = STARTED.fetch_add(1, Ordering::Relaxed);
+        let profile = std::env::temp_dir().join(format!("browser-driver-{}-{nanos}-{started}", std::process::id()));
+
+        let mut command = Command::new(executable);
+        command.arg("--remote-debugging-port=0").arg(format!("--user-data-dir={}", profile.display())).args(args);
+
+        let mut child =
+            command.arg("about:blank").stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().with_context(|| {
+                format!(
+                    "could not start Chrome at {}. Install Google Chrome or Chromium, or set BROWSER_DRIVER_CHROME to the browser to run",
+                    executable.display()
+                )
+            })?;
+
+        let mut lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
+
+        let url = timeout(START_LIMIT, async {
+            let mut said = Vec::new();
+
+            while let Some(line) = lines.next_line().await? {
+                if let Some(url) = line.strip_prefix("DevTools listening on ") {
+                    return Ok(url.trim().to_owned());
+                }
+
+                said.push(line);
+            }
+
+            // Chrome's own last words say why, such as a missing library.
+            let reason = said[said.len().saturating_sub(10)..].join("\n");
+
+            if reason.contains("$DISPLAY") {
+                bail!(
+                    "Chrome has no screen to show its window on. In Docker, the browser image has one that you can watch: https://github.com/jackbayliss/browser-driver#docker\n{reason}"
+                );
+            }
+
+            bail!("Chrome exited before DevTools was ready:\n{reason}")
+        })
+        .await
+        .context("timed out waiting for Chrome to start")??;
+
+        // Keep draining stderr so Chrome never blocks on a full pipe.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+
+        Ok(Self { child, profile, url })
+    }
+
+    /// The host and port of its DevTools websocket.
+    pub fn address(&self) -> Result<&str> {
+        self.url
+            .strip_prefix("ws://")
+            .and_then(|rest| rest.split('/').next())
+            .with_context(|| format!("unexpected DevTools URL {}", self.url))
+    }
+
+    /// Gives Chrome a moment to close, once it's been asked to.
+    pub async fn stop(&mut self) {
+        let _ = timeout(Duration::from_secs(5), self.child.wait()).await;
+        self.kill().await;
+    }
+
+    pub async fn kill(&mut self) {
+        let _ = self.child.kill().await;
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
 pub struct Browser {
     connection: Connection,
-    child: Mutex<Child>,
-    profile: PathBuf,
+    /// Chrome's process, unless it's running somewhere else.
+    chrome: Mutex<Option<Chrome>>,
     pool: Pool,
+    headless: bool,
     animation_speed: f64,
 }
 
@@ -163,55 +251,64 @@ impl Pool {
 
 impl Browser {
     pub async fn launch(options: LaunchOptions) -> Result<Self> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let profile = std::env::temp_dir().join(format!("browser-driver-{}-{nanos}", std::process::id()));
+        let args = chrome_arguments(&options);
 
-        let mut command = Command::new(&options.executable);
-        command.arg("--remote-debugging-port=0").arg(format!("--user-data-dir={}", profile.display())).args(chrome_arguments(&options));
+        let (chrome, connection) = match &options.url {
+            Some(url) => {
+                let (remote, stream, devtools) = Remote::launch(url, &args).await?;
 
-        let mut child =
-            command.arg("about:blank").stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().with_context(|| {
-                format!(
-                    "could not start Chrome at {}. Install Google Chrome or Chromium, or set BROWSER_DRIVER_CHROME to the browser to run",
-                    options.executable.display()
-                )
-            })?;
-
-        let mut lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
-
-        let ws_url = timeout(START_LIMIT, async {
-            let mut said = Vec::new();
-
-            while let Some(line) = lines.next_line().await? {
-                if let Some(url) = line.strip_prefix("DevTools listening on ") {
-                    return Ok(url.trim().to_owned());
-                }
-
-                said.push(line);
+                (None, Connection::connect(stream, &devtools, Some(remote)).await?)
             }
+            None => {
+                let chrome = Chrome::start(&options.executable, &args).await?;
+                let stream = TcpStream::connect(chrome.address()?).await?;
+                stream.set_nodelay(true)?;
 
-            // Chrome's own last words say why, such as a missing library.
-            bail!("Chrome exited before DevTools was ready:\n{}", said[said.len().saturating_sub(10)..].join("\n"))
-        })
-        .await
-        .context("timed out waiting for Chrome to start")??;
+                let connection = Connection::connect(stream, &chrome.url, None).await?;
 
-        // Keep draining stderr so Chrome never blocks on a full pipe.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                (Some(chrome), connection)
+            }
+        };
 
-        let connection = Connection::connect(&ws_url).await?;
         let pool = Pool::warm(&connection, options.pool_size, options.animation_speed);
 
-        Ok(Self { connection, child: Mutex::new(child), profile, pool, animation_speed: options.animation_speed })
+        Ok(Self { connection, chrome: Mutex::new(chrome), pool, headless: options.headless, animation_speed: options.animation_speed })
     }
 
     /// A page in its own isolated browser context, with no cookies or storage shared with any other.
     /// Comes from the pool when one is ready, so it's usually instant.
     pub async fn new_page(&self) -> Result<Page> {
-        match self.pool.ready.lock().await.try_recv() {
-            Ok(page) => Ok(page),
-            Err(_) => Page::create(self.connection.clone(), self.animation_speed).await,
+        let page = match self.ready_page().await {
+            Some(page) => page,
+            None => Page::create(self.connection.clone(), self.animation_speed).await?,
+        };
+
+        // Each page has its own window, and the last test's would be left on top of this one's.
+        if !self.headless {
+            page.bring_to_front().await?;
         }
+
+        Ok(page)
+    }
+
+    /// Whether Chrome's window is showing, for a person to watch.
+    pub fn is_headed(&self) -> bool {
+        !self.headless
+    }
+
+    /// A page from the pool, passing over any that crashed while it waited there.
+    async fn ready_page(&self) -> Option<Page> {
+        let mut ready = self.pool.ready.lock().await;
+
+        while let Ok(page) = ready.try_recv() {
+            if !page.has_crashed() {
+                return Some(page);
+            }
+
+            drop(page.close().await);
+        }
+
+        None
     }
 
     /// Hands a finished page back. It's reset in the background (cookies and storage cleared,
@@ -220,7 +317,7 @@ impl Browser {
         let sender = self.pool.sender.clone();
 
         tokio::spawn(async move {
-            match page.reset().await {
+            match page.unless_crashed(page.reset()).await {
                 Ok(()) => drop(sender.send(page)),
                 Err(_) => drop(page.close().await),
             }
@@ -231,8 +328,10 @@ impl Browser {
         self.pool.warmers.iter().for_each(JoinHandle::abort);
 
         let _ = self.connection.call(None, "Browser.close", json!({})).await;
-        let _ = timeout(Duration::from_secs(5), self.child.lock().await.wait()).await;
-        let _ = std::fs::remove_dir_all(&self.profile);
+
+        if let Some(chrome) = self.chrome.lock().await.as_mut() {
+            chrome.stop().await;
+        }
 
         Ok(())
     }

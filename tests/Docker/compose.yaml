@@ -1,0 +1,18 @@
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: tests/Docker/Dockerfile
+    environment:
+      BROWSER_DRIVER_URL: browser:9222
+    depends_on:
+      - browser
+
+  browser:
+    image: ghcr.io/jackbayliss/browser-driver
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+    ports:
+      - '127.0.0.1:6080:6080'
+      - '127.0.0.1:9222:9222'
