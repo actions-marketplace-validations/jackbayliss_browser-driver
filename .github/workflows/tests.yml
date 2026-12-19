@@ -31,7 +31,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -76,7 +76,7 @@ jobs:
             php: '8.5'
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - uses: ./.github/actions/driverd
 
@@ -103,7 +103,7 @@ jobs:
         major: [4, 5]
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - uses: ./.github/actions/driverd
 
@@ -120,7 +120,7 @@ jobs:
           echo "Testing pestphp/pest-plugin-browser $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: pestphp/pest-plugin-browser
           ref: ${{ steps.plugin.outputs.tag }}
@@ -160,7 +160,7 @@ jobs:
         working-directory: tests/Docker
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - name: Build the image, and an app without a browser
         run: docker compose build
@@ -200,7 +200,7 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           path: browser-driver
 
