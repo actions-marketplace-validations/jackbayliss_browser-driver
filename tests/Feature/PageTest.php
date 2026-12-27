@@ -45,6 +45,14 @@ it('follows a link it clicks and waits for the new page', function () {
         ->and($page->run('read', ['#heading']))->toBe('Second page');
 });
 
+it('takes a page that goes away just after a click as the click working', function () {
+    $page = page();
+    $submit = fn () => $page->goto(fixtureUrl('submit.html'))->click('#submit')->url();
+
+    // It's a race, so one click proves nothing.
+    expect(array_unique(array_map($submit, range(1, 50))))->toBe([fixtureUrl('second.html').'?']);
+});
+
 it('goes back and forward through history', function () {
     $page = page()->goto(fixtureUrl('basics.html'))->click('#next')->back();
 
@@ -56,11 +64,11 @@ it('goes back and forward through history', function () {
 it('waits for elements to appear rather than polling for them', function () {
     $page = page()->goto(fixtureUrl('basics.html'))->click('#later');
 
-    $started = microtime(true);
     $page->expectText('#late', 'Arrived late');
 
-    // The element arrives 250ms after the click; an event-driven wait notices within a frame or two.
-    expect((microtime(true) - $started) * 1000)->toBeLessThan(400);
+    // Timed from when it arrived, in the page, so a slow runner's click and timer don't count. An
+    // event-driven wait notices within a frame or two.
+    expect($page->evaluate('performance.now() - window.arrived'))->toBeLessThan(150);
 });
 
 it('fails a wait that runs out with what it was waiting for', function () {
