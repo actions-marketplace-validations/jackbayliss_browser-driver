@@ -150,12 +150,33 @@ async fn handle(browser: &Browser, pages: &mut HashMap<String, Page>, next_page:
 
     match cmd {
         "release" => {
-            browser.release(pages.remove(name).with_context(|| format!("no page {name}"))?);
+            let page = pages.remove(name).with_context(|| format!("no page {name}"))?;
+
+            // A popup is closed before answering, as the page that opened it is hidden until then.
+            if page.is_popup() {
+                page.close().await?;
+            } else {
+                browser.release(page);
+            }
             return Ok(Value::Null);
         }
         "close" => {
             pages.remove(name).with_context(|| format!("no page {name}"))?.close().await?;
             return Ok(Value::Null);
+        }
+        "popup" => {
+            let opener = pages.get_mut(name).with_context(|| format!("no page {name}"))?;
+
+            if let Some(ms) = request.get("timeout").and_then(Value::as_u64) {
+                opener.set_timeout(Duration::from_millis(ms));
+            }
+
+            let popup = browser.popup(opener).await?;
+            *next_page += 1;
+            let name = format!("p{next_page}");
+            pages.insert(name.clone(), popup);
+
+            return Ok(json!(name));
         }
         _ => {}
     }
